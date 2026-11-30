@@ -1,0 +1,205 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1.9cm,top=1.7cm,bottom=1.8cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage[font=small,labelfont=bf,skip=3pt]{caption}
+\usepackage[hidelinks]{hyperref}
+
+% Nombres en castellano (babel spanish no está disponible en TinyTeX)
+\renewcommand{\refname}{Bibliografía}
+\renewcommand{\figurename}{Figura}
+\renewcommand{\tablename}{Tabla}
+\renewcommand{\abstractname}{Resumen}
+
+\graphicspath{{../figures/}}
+\setlist{nosep,leftmargin=1.2em}
+\setlength{\parskip}{2pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+
+% Resultados generados por src/main.py (no se escriben a mano)
+\input{../results/metricas.tex}
+
+% Figura con respaldo si todavía no se ha generado el fichero
+\newcommand{\figura}[2]{%
+  \IfFileExists{../figures/#1}%
+    {\includegraphics[width=#2]{#1}}%
+    {\fbox{\parbox[c][0.55#2][c]{0.95#2}{\centering\footnotesize Falta \texttt{figures/\detokenize{#1}}}}}}
+
+\title{\Large\bfseries Proyecto Final de Aprendizaje Automático:\\ Entrega 2 --- Primer avance\\[2pt]
+\large\mdseries Predicción del impago de tarjetas de crédito con redes neuronales y algoritmos genéticos}
+\author{Jorge Rebollo \quad y \quad Enrique Cabranes\\[1pt]
+\small Grado en Ingeniería Matemática --- Universidad Francisco de Vitoria}
+\date{Curso 2025--2026}
+
+\begin{document}
+\maketitle
+\vspace{-1.5em}
+
+\begin{abstract}
+\noindent Este informe resume el primer avance del proyecto sobre el conjunto \emph{Default of Credit Card Clients} (UCI). Se ha completado el análisis exploratorio, la limpieza de códigos no documentados, la ingeniería de características y un diseño experimental sin fuga de datos. Se han entrenado los primeros modelos (regresión logística y perceptrón multicapa) y un algoritmo genético propio para la selección de variables. Se explican también los cambios de alcance y de herramientas respecto a la propuesta, el plan priorizado hasta la entrega final y la defensa, y las dificultades encontradas.
+\end{abstract}
+
+%=====================================================================
+\section{Cambios respecto a la propuesta}\label{sec:cambios}
+
+Al empezar la implementación decidimos simplificar el proyecto respecto a la Entrega~1. La Tabla~\ref{tab:cambios} resume qué cambia y por qué.
+
+\begin{table}[h]
+\centering\small
+\caption{Cambios respecto a la propuesta (Entrega 1).}\label{tab:cambios}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.6cm} >{\raggedright\arraybackslash}p{3.6cm} X@{}}
+\toprule
+\textbf{Propuesta} & \textbf{Ahora} & \textbf{Motivo} \\
+\midrule
+TensorFlow/Keras para el MLP & \texttt{MLPClassifier} de scikit-learn & Una sola librería de ML: menos dependencias (TensorFlow ocupa $\sim$350\,MB) y repositorio más fácil de reproducir. Para un MLP pequeño sobre 30\,000 filas tabulares basta con scikit-learn. \\
+DEAP + GA propio & Solo GA propio en NumPy & Reproduce paso a paso el GA manual de clase y nos permite explicar cada línea en la defensa oral, requisito indispensable del enunciado. \\
+Regresión logística, MLP y Random Forest & Regresión logística frente a MLP; GA para selección de variables & Acota el alcance a lo que pueden hacer bien dos personas y centra la comparación en las hipótesis (lineal frente a red neuronal; GA para reducir variables). \\
+Extensiones: imbalanced-learn (SMOTE), SHAP, fairlearn, \emph{gradient boosting}, NSGA-II & Se descartan & Mismo motivo de alcance y de dependencias; el desbalanceo se trata con pesos, umbral y estratificación, y la equidad se mide con scikit-learn/pandas. \\
+H1: MLP \emph{o RF} supera a la LR; H3: GA de hiperparámetros & H1: la MLP supera a la LR en ROC-AUC; H2 se mantiene; H3 pasa a pendiente & Consecuencia de quitar Random Forest y de priorizar la selección de variables en este primer avance. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+El cambio principal es que el proyecto se apoya ahora \textbf{solo en scikit-learn} \cite{sklearn} y en un \textbf{algoritmo genético propio} escrito en NumPy. El GA conserva exactamente la terminología de clase: codificación del cromosoma, población inicial, evaluación de la aptitud, selección por torneo, cruce de un punto, mutación por volteo de bit, nueva población con elitismo y condiciones de terminación. Usar DEAP habría ocultado esos pasos tras funciones de librería, y lo que se evalúa en la defensa es que ambos sepamos explicar el código. Las hipótesis quedan así: \textbf{H1}, la MLP supera a la regresión logística en ROC-AUC de test; \textbf{H2} (sin cambios), el GA reduce las variables al menos un 40\,\% (de 23 a $\le 14$) con una pérdida de ROC-AUC $\le 0{,}005$; \textbf{H3} (GA para hiperparámetros) pasa al trabajo pendiente.
+
+\textbf{Coste asumido.} \texttt{MLPClassifier} no admite \texttt{class\_weight}, así que el desbalanceo de la MLP se compensa ajustando el umbral de decisión. Tampoco hay GPU ni \emph{dropout}: la MLP se regulariza con penalización L2 (\texttt{alpha}) y \texttt{early\_stopping}.
+
+%=====================================================================
+\section{Trabajo realizado}
+
+\subsection{Análisis exploratorio (EDA)}
+El conjunto tiene 30\,000 clientes y 23 variables explicativas, sin valores faltantes \cite{yeh_uci,yeh2009}. Hay 6\,636 impagos (22,1\,\%), es decir, un desbalanceo de aproximadamente 3,5:1 (Figura~\ref{fig:eda}a). Al revisar los valores encontramos códigos que no aparecen en la ficha de UCI: \texttt{EDUCATION} toma los valores 0 (14 registros), 5 (280) y 6 (51), 345 en total, que se agrupan con el código 4 en una categoría ``otros'' de 468 registros; \texttt{MARRIAGE} toma el valor 0 (54); y las variables \texttt{PAY\_x} van de $-2$ a 8, cuando la ficha no documenta ni $-2$ ni 0. La Figura~\ref{fig:eda}b muestra la tasa de impago según el retraso del último mes (\texttt{PAY\_0}), que es la variable con relación más clara con el objetivo, y la Figura~\ref{fig:eda}c las correlaciones: los importes facturados \texttt{BILL\_AMT1--6} están muy correlacionados entre sí, lo que anticipa redundancia que el GA puede aprovechar.
+
+\begin{figure}[h]
+\centering
+\begin{minipage}[t]{0.32\textwidth}\centering\figura{clases.png}{\linewidth}\\{\footnotesize (a) Distribución de clases}\end{minipage}\hfill
+\begin{minipage}[t]{0.32\textwidth}\centering\figura{retraso_pay0.png}{\linewidth}\\{\footnotesize (b) Impago según \texttt{PAY\_0}}\end{minipage}\hfill
+\begin{minipage}[t]{0.32\textwidth}\centering\figura{correlaciones.png}{\linewidth}\\{\footnotesize (c) Matriz de correlaciones}\end{minipage}
+\caption{Análisis exploratorio del conjunto de datos.}\label{fig:eda}
+\end{figure}
+
+\subsection{Limpieza, preprocesado e ingeniería de características}
+\textbf{Limpieza} (\texttt{src/datos.py}). Los códigos 0, 5 y 6 de \texttt{EDUCATION} se agrupan en la categoría 4 (``otros'') y el 0 de \texttt{MARRIAGE} en la 3 (``otros''). Los valores $-2$ y 0 de \texttt{PAY\_x} se mantienen como ordinales, porque siguen el orden ``menos retraso $\rightarrow$ más retraso'' y eliminarlos supondría perder muchos registros.
+
+\textbf{Preprocesado.} Codificación \emph{one-hot} de \texttt{SEX}, \texttt{EDUCATION} y \texttt{MARRIAGE} y estandarización del resto. Todo va dentro de un \texttt{Pipeline} con \texttt{ColumnTransformer}, de modo que medias y desviaciones se calculan solo con la partición de entrenamiento de cada pliegue y no hay fuga de datos.
+
+\textbf{Ingeniería de características.} A partir del historial de seis meses se crean cuatro variables: \texttt{N\_MESES\_RETRASO} (meses con \texttt{PAY\_x}$\,>0$), \texttt{MAX\_RETRASO} (máximo retraso, acotado inferiormente a 0), \texttt{UTILIZACION} (\texttt{BILL\_AMT1}/\texttt{LIMIT\_BAL}) y \texttt{RATIO\_PAGO} (total pagado entre total facturado positivo, acotado a $[0,1]$).
+
+\subsection{Diseño experimental}
+Se reserva un 20\,\% estratificado como test (semilla 42; \NTrain{} clientes en entrenamiento y \NTest{} en test), que no se usa para ninguna decisión. Sobre el entrenamiento se aplica validación cruzada estratificada de 5 pliegues. El umbral de decisión se elige maximizando el F1 sobre las predicciones \emph{out-of-fold}, y después se aplica tal cual al test. Se reportan ROC-AUC, y F1, \emph{recall} y precisión de la clase impago. Como referencia mínima se usa un \texttt{DummyClassifier}.
+
+\subsection{Primeros modelos}
+\begin{itemize}
+\item \textbf{Regresión logística} (\texttt{class\_weight='balanced'}): modelo lineal e interpretable, línea base del \emph{scoring}.
+\item \textbf{MLP} (\texttt{MLPClassifier}, capas ocultas $(32,16)$, ReLU, \texttt{alpha}$=10^{-3}$, \texttt{early\_stopping=True}) \cite{geron}.
+\end{itemize}
+La Tabla~\ref{tab:res} compara ambos modelos con la referencia y con la regresión logística sobre las 23 variables originales y sobre el subconjunto elegido por el GA. La Figura~\ref{fig:res}b muestra las curvas ROC en test. \textbf{H1 no se confirma por ahora}: la MLP obtiene más AUC en validación cruzada (\AUCcvMLP{} frente a \AUCcvLR), pero en test ambos modelos empatan (\AUCtestMLP{} frente a \AUCtestLR), y la LR tiene algo más de F1 y precisión. La diferencia en CV es de unas dos desviaciones típicas, y la caída de la MLP en test sugiere cierto sobreajuste en la selección del umbral o de la arquitectura, que se estudiará con curvas de aprendizaje. Un resultado claro es que \textbf{las variables derivadas aportan mucho}: la LR pasa de \AUCtestLRorig{} con las 23 originales a \AUCtestLR{} al añadir las cuatro derivadas. Ningún modelo alcanza todavía el objetivo de ROC-AUC $\ge 0{,}78$ fijado en la propuesta.
+
+\begin{table}[h]
+\centering\small
+\caption{Resultados preliminares. AUC CV: media $\pm$ desviación típica en 5 pliegues (3 en el GA). F1, \emph{recall} y precisión de la clase impago en test con el umbral elegido en CV.}\label{tab:res}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Modelo} & \textbf{AUC CV} & \textbf{AUC test} & \textbf{F1} & \textbf{Recall} & \textbf{Precisión} & \textbf{Umbral} & \textbf{Tiempo (s)} \\
+\midrule
+\texttt{DummyClassifier} & \AUCcvDummy & --- & --- & --- & --- & --- & --- \\
+LR, 23 originales & \AUCcvLRorig & \AUCtestLRorig & --- & --- & --- & --- & --- \\
+LR, GA (\GAnVars{} var.) & \GAaucCV & \GAaucTest & --- & --- & --- & --- & --- \\
+LR, todas + derivadas & \AUCcvLR{} $\pm$ \AUCcvLRsd & \AUCtestLR & \FtestLR & \RecalltestLR & \PrectestLR & \UmbralLR & \TiempoLR \\
+MLP $(32,16)$ & \AUCcvMLP{} $\pm$ \AUCcvMLPsd & \AUCtestMLP & \FtestMLP & \RecalltestMLP & \PrectestMLP & \UmbralMLP & \TiempoMLP \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Selección de características con el algoritmo genético}
+El GA (\texttt{src/ga.py}) sigue el esquema de clase:
+\begin{itemize}
+\item \emph{Codificación del cromosoma}: cadena binaria de 23 bits, uno por variable original (1 = incluida).
+\item \emph{Población inicial}: 20 individuos aleatorios.
+\item \emph{Evaluación de la aptitud}: $f = \overline{\mathrm{AUC}}_{\mathrm{CV3}} - \lambda\,k/23$, con $\lambda=0{,}01$, $k$ el número de variables activas y la AUC media de la regresión logística en CV de 3 pliegues sobre entrenamiento. El término $\lambda$ penaliza la complejidad.
+\item \emph{Selección por torneo} de tamaño 2, \emph{cruce de un punto} con $p=0{,}7$ y \emph{mutación por volteo de bit} con probabilidad $1/23$ por bit.
+\item \emph{Nueva población con elitismo}: se conservan los 2 mejores individuos.
+\item \emph{Condiciones de terminación}: 30 generaciones o 8 generaciones seguidas sin mejora.
+\end{itemize}
+Las aptitudes se guardan en una caché (diccionario indexado por el cromosoma) para no reentrenar individuos repetidos. En esta ejecución el GA se detuvo tras \GAgens{} generaciones, con \GAevals{} evaluaciones distintas y \GAtiempo{}\,min de cómputo (Figura~\ref{fig:res}a); la mejor aptitud dejó de mejorar en la generación 13. El mejor individuo usa \GAnVars{} variables (reducción del \GAreduccion\,\%): \GAvars. \textbf{H2 se cumple solo en parte}: la reducción supera con creces el 40\,\% y en validación cruzada la AUC apenas baja (\GAaucCV{} frente a \AUCcvLRorig), pero en test la pérdida es de 0,007 (\GAaucTest{} frente a \AUCtestLRorig), algo por encima del margen de 0,005. Además, el GA solo puede elegir entre las 23 variables originales, así que no aprovecha las derivadas, que son las que más mejoran el modelo. Por último, el subconjunto elegido incluye \texttt{SEX}, un atributo protegido, lo que confirma que hay que repetir el GA excluyendo estos atributos (Sección~\ref{sec:pendiente}).
+
+\begin{figure}[h]
+\centering
+\begin{minipage}[t]{0.45\textwidth}\centering\figura{ga_evolucion.png}{\linewidth}\\{\footnotesize (a) Evolución de la aptitud del GA}\end{minipage}\hfill
+\begin{minipage}[t]{0.45\textwidth}\centering\figura{roc_test.png}{\linewidth}\\{\footnotesize (b) Curvas ROC en test}\end{minipage}
+\caption{Algoritmo genético y comparación de modelos en test.}\label{fig:res}
+\end{figure}
+
+\subsection{Equidad (análisis preliminar)}
+Como primera comprobación se calcula la tasa de verdaderos positivos (TPR, proporción de impagos detectados) por sexo en test: \TPRhombres{} en hombres y \TPRmujeres{} en mujeres, con la regresión logística (todas las variables y derivadas) y su umbral. La diferencia es pequeña, pero solo hay unos pocos cientos de impagos por grupo en test, así que es un resultado preliminar; el análisis completo queda como pendiente (Sección~\ref{sec:pendiente}).
+
+%=====================================================================
+\section{Trabajo pendiente}\label{sec:pendiente}
+La Tabla~\ref{tab:plan} ordena las tareas hasta la Entrega~3 y la defensa por prioridad. Las de prioridad alta son las necesarias para contrastar H1--H3 y para el artículo; las de prioridad baja se harán solo si hay tiempo.
+
+\begin{table}[h]
+\centering\small
+\caption{Plan priorizado hasta la Entrega 3 y la defensa (J = Jorge, E = Enrique).}\label{tab:plan}
+\begin{tabularx}{\textwidth}{@{}c >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{5.2cm} c@{}}
+\toprule
+\textbf{Prior.} & \textbf{Tarea} & \textbf{Resultado esperado} & \textbf{Resp.} \\
+\midrule
+Alta & GA de hiperparámetros de la MLP (H3): codificación binaria con función de mapeo, como en clase (p.\,ej.\ neuronas por capa, $\log_{10}$\texttt{alpha}, tasa de aprendizaje), reutilizando \texttt{ga.py} & Mejores hiperparámetros y curva de evolución & E \\
+Alta & Repetir el GA de selección sobre las 27 variables (originales + derivadas) y sin atributos protegidos & Subconjunto compacto sin \texttt{SEX}/\texttt{AGE}/\texttt{MARRIAGE}; nuevo contraste de H2 & E \\
+Alta & Comparación GA frente a búsqueda aleatoria con el mismo número de evaluaciones & Contraste de H3 con varias semillas & E \\
+Alta & Curvas de aprendizaje (error de entrenamiento frente a validación) de LR y MLP & Diagnóstico de sobreajuste/subajuste & J \\
+Alta & Análisis de equidad completo (TPR y tasa de positivos por sexo y grupos de edad) y variante sin atributos protegidos & Tabla de equidad y coste en AUC de quitar \texttt{SEX}, \texttt{AGE}, \texttt{MARRIAGE} & J \\
+Alta & Redacción del artículo final en LaTeX & Entrega 3 & J+E \\
+Media & Ajuste de la arquitectura de la MLP (nº de capas y neuronas) & Arquitectura final justificada & J \\
+Media & Preparación de la defensa: diapositivas, demostración del código y ensayo cruzado & Ambos explican cualquier parte del código & J+E \\
+Baja & Análisis no supervisado en el EDA ($k$-means y PCA) & Perfiles de pago y visualización 2D & E \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+El plan es realista porque reutiliza lo ya hecho: el GA de hiperparámetros solo cambia la decodificación del cromosoma y la función de aptitud, y la caché y la CV de 3 pliegues mantienen el coste acotado.
+
+%=====================================================================
+\section{Dificultades encontradas y soluciones}
+\begin{itemize}[leftmargin=1em]
+\item \textbf{Datos: códigos no documentados.} \texttt{EDUCATION} 0/5/6, \texttt{MARRIAGE} 0 y \texttt{PAY\_x} $=-2,0$ no aparecen en la ficha. \emph{Solución}: agrupar los primeros en ``otros'' (son pocos y no tienen significado conocido) y conservar \texttt{PAY\_x} como ordinal; la decisión queda documentada en \texttt{datos.py}.
+\item \textbf{Datos: desbalanceo 3,5:1.} Con una regla trivial se acierta un 78\,\%, por lo que la exactitud no sirve. \emph{Solución}: partición y CV estratificadas, \texttt{class\_weight='balanced'} en la LR, umbral elegido por F1 en CV y métricas centradas en la clase impago.
+\item \textbf{Técnica: \texttt{MLPClassifier} sin \texttt{class\_weight}.} \emph{Solución}: compensar con el umbral de decisión. Si no fuera suficiente, se probará un sobremuestreo aleatorio de la clase minoritaria implementado a mano dentro de cada pliegue de entrenamiento.
+\item \textbf{Cómputo: coste del GA.} Cada evaluación de la aptitud requiere entrenar varios modelos. \emph{Solución}: caché de aptitudes, CV de 3 pliegues dentro del GA (5 en la evaluación final), LR como modelo de aptitud por ser rápida, y \texttt{n\_jobs} para paralelizar la CV. Para el GA de hiperparámetros con la MLP se limitará la población y el número de generaciones.
+\item \textbf{Entorno.} Instalar TensorFlow (unos 350\,MB) añadía una dependencia pesada y una segunda librería de ML que mantener. \emph{Solución}: un entorno virtual (\texttt{venv}) solo con scikit-learn y sus dependencias, fijadas en \texttt{requirements.txt} (Sección~\ref{sec:cambios}).
+\item \textbf{Interpretación y ética.} Los datos son de un banco de Taiwán en 2005, por lo que la validez externa es limitada, y contienen atributos protegidos (sexo, edad, estado civil). La evaluación de solvencia es un sistema de alto riesgo según el Reglamento (UE) 2024/1689 (Anexo III, 5.b), y el RGPD regula las decisiones automatizadas. \emph{Solución}: medir la equidad, entrenar una variante sin atributos protegidos y dejar claro que el uso es exclusivamente académico.
+\item \textbf{Interpretación: diferencias pequeñas.} Las diferencias entre modelos son del orden de centésimas y con un solo reparto de test no son concluyentes. \emph{Solución}: repetir la evaluación con varias semillas e intervalos \emph{bootstrap} de la AUC antes de aceptar o rechazar H1 y H2.
+\item \textbf{Coordinación.} Repositorio git compartido y revisión cruzada de cada parte (quien no escribe un módulo lo revisa y lo ejecuta), para que los dos podamos explicar todo el código en la defensa.
+\end{itemize}
+
+%=====================================================================
+\section{Repositorio y reproducibilidad}
+Enlace: \url{https://github.com/ReboUFV/ImpagoTarjetas} (carpeta \texttt{Entrega 2/}).
+\begin{itemize}
+\item \texttt{src/datos.py}: descarga (\texttt{ucimlrepo}), limpieza e ingeniería de características.
+\item \texttt{src/eda.py}: análisis exploratorio y figuras. \quad \texttt{src/modelos.py}: \emph{pipelines}, CV, umbral y métricas.
+\item \texttt{src/ga.py}: algoritmo genético propio. \quad \texttt{src/main.py}: ejecuta todo de principio a fin.
+\item \texttt{figures/}, \texttt{results/} (métricas, incluido el \texttt{metricas.tex} que usa este informe), \texttt{informe/},\\ \texttt{requirements.txt} y \texttt{README.md}.
+\end{itemize}
+Para reproducir: \texttt{python -m venv .venv}, activar el entorno, \texttt{pip install -r requirements.txt} y \texttt{python src/main.py}. Todas las semillas están fijadas (42) y las cifras de este informe se leen directamente de \texttt{results/}.
+
+\textbf{Uso de IA.} Se ha utilizado Claude (Anthropic, modelos Claude Opus 5.5 y Claude Sonnet 5.5) \cite{claude} como asistente para generar borradores del código y de este documento, bajo la dirección del equipo. Todo el código y los resultados han sido revisados y ejecutados por el equipo, que asume su autoría y es capaz de explicarlos en la defensa.
+
+\begingroup\small
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}
+\bibitem{yeh_uci} I.-C. Yeh. Default of Credit Card Clients [conjunto de datos]. UCI Machine Learning Repository, 2009. doi:10.24432/C55S3H.
+\bibitem{yeh2009} I.-C. Yeh y C.-H. Lien. The comparisons of data mining techniques for the predictive accuracy of probability of default of credit card clients. \emph{Expert Syst. Appl.}, 36(2):2473--2480, 2009. doi:10.1016/j.eswa.2007.12.020.
+\bibitem{sklearn} F.~Pedregosa et al. Scikit-learn: Machine learning in Python. \emph{J. Mach. Learn. Res.}, 12:2825--2830, 2011.
+\bibitem{geron} A.~Géron. \emph{Hands-On Machine Learning with Scikit-Learn, Keras, and TensorFlow}, 3.\textsuperscript{a} ed. O'Reilly, 2022.
+\bibitem{claude} Anthropic. \emph{Claude} (modelos Claude Opus 5.5 y Claude Sonnet 5.5) [modelo de lenguaje]. 2026. \url{https://claude.ai}.
+\end{thebibliography}
+\endgroup
+
+\end{document}
