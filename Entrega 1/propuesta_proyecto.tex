@@ -1,0 +1,136 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2cm,top=1.8cm,bottom=1.8cm]{geometry}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+% Nombres en castellano (sin babel)
+\renewcommand{\refname}{Bibliograf\'ia}
+\renewcommand{\tablename}{Tabla}
+
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titlespacing*{\section}{0pt}{8pt}{3pt}
+\setlist{nosep,leftmargin=1.2em}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{0pt}
+
+\begin{document}
+
+\begin{center}
+  {\small Aprendizaje Autom\'atico (UFV) \quad|\quad Entrega 1: Propuesta de proyecto \quad|\quad 23 de octubre de 2026}\\[6pt]
+  {\Large\bfseries Predicci\'on del impago de tarjetas de cr\'edito con redes neuronales\\[2pt] y modelos supervisados optimizados mediante algoritmos gen\'eticos}\\[6pt]
+  {\normalsize Jorge Rebollo \quad y \quad Enrique Cabranes}
+\end{center}
+
+\section{T\'itulo provisional}
+\emph{Predicci\'on del impago de tarjetas de cr\'edito con redes neuronales y modelos supervisados optimizados mediante algoritmos gen\'eticos.}
+
+\section{Objetivo del proyecto}
+\textbf{Problema.} Predecir si un cliente de tarjeta de cr\'edito incurrir\'a en impago el mes siguiente a partir de su perfil y de seis meses de historial de pagos, facturas y abonos. Es un problema de \emph{credit scoring} (clasificaci\'on binaria desbalanceada) con impacto econ\'omico y regulatorio real.
+
+\textbf{Pregunta de investigaci\'on.} ?`Puede un algoritmo gen\'etico (GA) encontrar un subconjunto de variables e hiperpar\'ametros que mantengan la capacidad discriminante del modelo completo usando muchas menos variables? ?`Aporta una red neuronal ventaja frente a una regresi\'on log\'istica?
+
+\textbf{Hip\'otesis.}
+\begin{itemize}
+  \item \textbf{H1:} un modelo no lineal (red neuronal MLP o Random Forest) supera a la regresi\'on log\'istica en ROC-AUC sobre el conjunto de test.
+  \item \textbf{H2:} la selecci\'on de variables con GA reduce las variables al menos un 40\,\% (de 23 a $\le 14$) con una p\'erdida de ROC-AUC $\le 0{,}005$.
+  \item \textbf{H3:} la optimizaci\'on de hiperpar\'ametros con GA iguala o mejora a una b\'usqueda aleatoria con el mismo n\'umero de evaluaciones.
+\end{itemize}
+
+\textbf{Objetivos medibles} (siguiendo el esquema de prueba y validaci\'on visto en clase: conjunto de test del 20\,\% reservado desde el inicio y nunca usado para ajustar, y validaci\'on cruzada estratificada de 5 particiones para seleccionar modelo e hiperpar\'ametros):
+ROC-AUC $\ge 0{,}78$ con el mejor modelo (en la literatura se obtienen valores aproximados de 0,77--0,79 seg\'un el modelo y la partici\'on; se confirmar\'a con nuestra propia l\'inea base); F1 de la clase \emph{impago} $\ge 0{,}53$ y \emph{recall} $\ge 0{,}60$ ajustando el umbral de decisi\'on; y se medir\'a la equidad (diferencias de tasa de positivos y TPR por \texttt{SEX} y grupos de \texttt{AGE}). \emph{Extensiones ambiciosas, fuera del temario b\'asico:} comparaci\'on estad\'istica (McNemar, \emph{bootstrap}), funci\'on de coste asim\'etrica (FN $=5\times$FP) y GA multiobjetivo NSGA-II (AUC frente a n.\textsuperscript{o} de variables) para obtener el frente de Pareto.
+
+\textbf{Utilidad.} Apoyo a la decisi\'on en la gesti\'on del riesgo de cr\'edito con modelos m\'as compactos, interpretables y auditables, evaluando expl\'icitamente el sesgo, algo exigido por la normativa europea.
+
+\section{Tipo de aprendizaje autom\'atico}
+Es un problema de \textbf{aprendizaje supervisado de clasificaci\'on} (datos etiquetados, como el ejemplo del filtro de spam visto en clase) entrenado por lotes. Se propone una \textbf{combinaci\'on justificada} de los tres bloques de la asignatura (computaci\'on neuronal y evolutiva):
+\begin{enumerate}
+  \item \textbf{Supervisado lineal:} regresi\'on log\'istica, un aprendizaje basado en modelos, con regularizaci\'on L2 para controlar el sobreajuste. Es la l\'inea base interpretable y el est\'andar de la industria en \emph{scoring}.
+  \item \textbf{Supervisado no lineal y red neuronal:} perceptr\'on multicapa (Deep Learning, capas densas y ReLU) y Random Forest (bosques aleatorios). Se justifica porque el estado de pago (\texttt{PAY\_x}) y los importes (\texttt{BILL\_AMTx}) presentan relaciones no lineales e interacciones con el impago. Al ser modelos complejos propensos al sobreajuste, se regularizar\'an con \emph{dropout} y \emph{early stopping} \cite{chollet} y se vigilar\'a el subajuste comparando error de entrenamiento y validaci\'on.
+  \item \textbf{Computaci\'on evolutiva:} algoritmo gen\'etico con el esquema y la terminolog\'ia vistos en clase. Se aplica a la \textbf{selecci\'on de caracter\'isticas}, una de las tareas de ingenier\'ia de caracter\'isticas del tema de introducci\'on, y al \textbf{ajuste de hiperpar\'ametros}.
+  \begin{itemize}
+    \item \emph{Codificaci\'on del cromosoma:} cadena binaria de 23 bits (1 = variable incluida); los hiperpar\'ametros (neuronas, tasa de aprendizaje, \emph{dropout}, $C$) se codifican tambi\'en en binario con una funci\'on de mapeo, como en el GA de clase.
+    \item \emph{Poblaci\'on inicial} aleatoria y \emph{evaluaci\'on de la aptitud (fitness)}: $\overline{\mathrm{AUC}}_{\mathrm{CV}}-\lambda\cdot k/23$, con $k$ variables activas; el t\'ermino $\lambda$ penaliza la complejidad (navaja de Occam frente al sobreajuste).
+    \item \emph{Selecci\'on por torneo} ($k=2$), \emph{cruce de un punto} ($p=0{,}7$), \emph{mutaci\'on por volteo de bit} ($\approx 1/23$ por bit) y \emph{nueva poblaci\'on con elitismo}.
+    \item \emph{Condiciones de terminaci\'on:} n\'umero m\'aximo de generaciones o estancamiento de la mejor aptitud.
+  \end{itemize}
+  \item \textbf{No supervisado (an\'alisis exploratorio):} \emph{clustering} ($k$-means) y reducci\'on de dimensionalidad/visualizaci\'on (PCA) para identificar perfiles de pago.
+\end{enumerate}
+El espacio de subconjuntos tiene $2^{23}\approx 8{,}4\cdot10^{6}$ combinaciones, es discreto, no derivable y con \'optimos locales: una b\'usqueda poblacional es m\'as adecuada que la exhaustiva o la basada en gradiente. \textbf{Alternativas descartadas:} \emph{grid search} exhaustivo (coste exponencial); m\'etodos de filtro y RFE/Lasso (ignoran interacciones o son voraces/lineales; solo como comparaci\'on); tratar el impago como detecci\'on de anomal\'ias (ejemplo de fraude con tarjetas visto en clase), descartado porque aqu\'i s\'i hay etiquetas y la clase minoritaria es frecuente (22\,\%). \textbf{Coste estimado:} 30 individuos $\times$ 30 generaciones $\times$ 5 particiones $\approx 4\,500$ entrenamientos, viable en port\'atil con modelos ligeros; con el MLP se usar\'a cach\'e de \emph{fitness}, 3 particiones y paralelizaci\'on.
+
+\section{Fuente de datos confiable}
+\begin{tabularx}{\textwidth}{@{}>{\bfseries}l X@{}}
+\toprule
+Dataset & \emph{Default of Credit Card Clients}, UCI Machine Learning Repository (id 350) \cite{yeh_uci}. \\
+Enlace & \url{https://archive.ics.uci.edu/dataset/350/default+of+credit+card+clients} \\
+DOI & 10.24432/C55S3H \\
+Origen & Clientes reales de un banco de Taiw\'an (abril--septiembre de 2005); creado por I-Cheng Yeh (2009), donado a UCI en 2016 y asociado al art\'iculo revisado por pares de Yeh y Lien \cite{yeh2009}. \\
+Tama\~no & 30\,000 instancias $\times$ 23 variables explicativas (+ ID y objetivo); sin valores faltantes declarados. \\
+Licencia & Creative Commons Attribution 4.0 (CC BY 4.0): uso acad\'emico permitido citando la fuente. \\
+Objetivo & \texttt{default payment next month} (1 = impago): 6\,636 impagos (22,1\,\%) frente a 23\,364 (77,9\,\%). \\
+\bottomrule
+\end{tabularx}
+
+\textbf{Variables principales:} \texttt{LIMIT\_BAL} (cr\'edito concedido, NT\$); \texttt{SEX}, \texttt{EDUCATION}, \texttt{MARRIAGE}, \texttt{AGE} (demogr\'aficas); \texttt{PAY\_0}, \texttt{PAY\_2}--\texttt{PAY\_6} (estado de pago de septiembre a abril, $-1$ = puntual, $1$--$8$ = meses de retraso, $9$ = nueve o m\'as); \texttt{BILL\_AMT1}--\texttt{6} (importe facturado); \texttt{PAY\_AMT1}--\texttt{6} (importe abonado). El desbalanceo se tratar\'a con estratificaci\'on, pesos de clase y ajuste del umbral (SMOTE, aplicado solo dentro de cada partici\'on de entrenamiento, queda como extensi\'on).
+
+\textbf{Fiabilidad.} Repositorio acad\'emico de referencia (UC Irvine) con DOI permanente, datos bancarios reales, publicaci\'on revisada por pares en \emph{Expert Systems with Applications} y uso extendido como \emph{benchmark}, lo que permite contrastar resultados.
+
+\textbf{Riesgos y limitaciones.} Se corresponden con los retos de los datos vistos en clase. (i) \emph{Datos de mala calidad:} aunque UCI declara que no hay valores faltantes, el fichero contiene c\'odigos no documentados en la ficha (\texttt{EDUCATION} 0, 5, 6; \texttt{MARRIAGE} 0; \texttt{PAY} $=-2, 0$) y facturas negativas; se documentar\'a su tratamiento. (ii) \emph{Datos no representativos:} Taiw\'an, 2005, en plena crisis de deuda de tarjetas; posible sesgo de muestreo y generalizaci\'on limitada a otros mercados. (iii) \emph{\'Eticos y legales:} contiene atributos protegidos (sexo, edad, estado civil) con riesgo de discriminaci\'on algor\'itmica; se medir\'an m\'etricas de equidad y se entrenar\'a una variante sin ellos. La evaluaci\'on de solvencia de personas f\'isicas es un sistema de \textbf{alto riesgo} seg\'un el Reglamento (UE) 2024/1689 de IA (Anexo III, punto 5.b) y el RGPD (art.~22) regula las decisiones automatizadas; los datos est\'an anonimizados y el uso es exclusivamente acad\'emico: el modelo no se destina a decidir sobre personas reales.
+
+\section{Lenguaje y herramientas}
+\textbf{Python 3.11+}, con las herramientas presentadas en clase (Scikit-Learn, TensorFlow y Keras \cite{geron}) y propuestas en el enunciado:
+\begin{itemize}
+  \item \textbf{pandas/NumPy} y \texttt{ucimlrepo} (descarga reproducible del dataset); \textbf{matplotlib/seaborn} para EDA y curvas ROC/PR.
+  \item \textbf{scikit-learn} \cite{sklearn}: \emph{pipelines}, \texttt{StratifiedKFold}, regresi\'on log\'istica, Random Forest, $k$-means, PCA y m\'etricas.
+  \item \textbf{TensorFlow/Keras} para el MLP, en l\'inea con la bibliograf\'ia de la asignatura \cite{chollet}.
+  \item \textbf{GA propio en NumPy}, implementado paso a paso como el GA manual de clase, y \textbf{DEAP} \cite{deap} (citado en la bibliograf\'ia del enunciado) para contrastarlo y escalarlo (\texttt{selTournament}, \texttt{cxOnePoint}, \texttt{mutFlipBit}; NSGA-II \cite{nsga2} como extensi\'on).
+  \item Extensiones: \textbf{fairlearn} (equidad), importancia por permutaci\'on/SHAP (interpretabilidad), \emph{gradient boosting} e \textbf{imbalanced-learn} (SMOTE).
+  \item Entorno: Jupyter/VS Code, Git + GitHub (\texttt{requirements.txt}, semillas fijas), Google Colab si se necesita GPU y LaTeX para la memoria.
+\end{itemize}
+\textbf{Alternativas previstas:} PyTorch en lugar de Keras; PyGAD en lugar de DEAP; Optuna o b\'usqueda aleatoria como comparaci\'on; XGBoost/LightGBM como referencias. R (\texttt{caret}, \texttt{GA}) se descarta por su menor integraci\'on con \emph{deep learning}.
+
+\section{Planificaci\'on preliminar y reparto de tareas}
+\begin{tabularx}{\textwidth}{@{}l X c@{}}
+\toprule
+\textbf{Fechas} & \textbf{Tareas} & \textbf{Resp.} \\
+\midrule
+23 oct -- 2 nov & Descarga, limpieza de c\'odigos an\'omalos, EDA y an\'alisis del desbalanceo & A \\
+23 oct -- 2 nov & L\'inea base: regresi\'on log\'istica y Random Forest con validaci\'on cruzada & B \\
+3 -- 13 nov & Primer MLP en Keras y ajuste del umbral & A \\
+3 -- 13 nov & Primer GA de selecci\'on de caracter\'isticas (GA propio en NumPy y DEAP) & B \\
+\textbf{13 nov} & \textbf{Entrega 2:} informe de progreso y repositorio & A+B \\
+14 -- 24 nov & GA de hiperpar\'ametros y NSGA-II multiobjetivo & B \\
+14 -- 24 nov & Comparaci\'on estad\'istica, an\'alisis de equidad e interpretabilidad (SHAP) & A \\
+25 -- 30 nov & Art\'iculo LaTeX (8--12 p\'ag.) y repositorio reproducible & A+B \\
+\textbf{30 nov} & \textbf{Entrega 3:} art\'iculo final & A+B \\
+1 -- 11 dic & Presentaci\'on y ensayo de la defensa con demostraci\'on del c\'odigo & A+B \\
+\bottomrule
+\end{tabularx}
+
+A = Jorge; B = Enrique. Todo el c\'odigo se revisa de forma cruzada mediante \emph{pull requests}, de modo que ambos integrantes puedan explicar cualquier parte en la defensa oral.
+
+\textbf{Uso de IA.} Se ha utilizado Claude (Anthropic, modelo Claude Opus 5.5) \cite{claude} como apoyo para dar formato a este documento en LaTeX, así como para buscar el dataset adecuado en internet. Todo el contenido ha sido revisado por el equipo y los datos del dataset se han contrastado con la ficha original de UCI.
+
+\textbf{Reflexión.} Sobre el uso de la IA, creemos que es una gran herramienta para tareas repetitivas (como formatear este .tex), sin embargo, no debe ser sustituto para tareas manuales de gran importancia o tareas de reflexión o pensamiento, que de verdad requieran control humano.
+
+\begingroup
+\small
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}
+\bibitem{claude} Anthropic. \emph{Claude Opus 5.5} (\texttt{claude-opus-5-5}) [modelo de lenguaje]. 2026. \url{https://claude.ai}. Utilizado para formatear el archivo LaTeX de esta propuesta.
+\bibitem{geron} A.~G\'eron. \emph{Hands-On Machine Learning with Scikit-Learn, Keras, and TensorFlow}, 3.\textsuperscript{a} ed. O'Reilly, 2022 (cap.~1, base de las diapositivas de introducci\'on de la asignatura).
+\bibitem{chollet} F.~Chollet. \emph{Deep Learning with Python}, 2.\textsuperscript{a} ed. Manning, 2021.
+\bibitem{nsga2} K.~Deb, A.~Pratap, S.~Agarwal y T.~Meyarivan. A fast and elitist multiobjective genetic algorithm: NSGA-II. \emph{IEEE Trans. Evol. Comput.}, 6(2):182--197, 2002. doi:10.1109/4235.996017.
+\bibitem{deap} F.-A. Fortin, F.-M. De Rainville, M.-A. Gardner, M.~Parizeau y C.~Gagn\'e. DEAP: Evolutionary algorithms made easy. \emph{J. Mach. Learn. Res.}, 13:2171--2175, 2012.
+\bibitem{sklearn} F.~Pedregosa et al. Scikit-learn: Machine learning in Python. \emph{J. Mach. Learn. Res.}, 12:2825--2830, 2011.
+\bibitem{yeh_uci} I.-C. Yeh. Default of Credit Card Clients [dataset]. UCI Machine Learning Repository, 2009. doi:10.24432/C55S3H.
+\bibitem{yeh2009} I.-C. Yeh y C.-H. Lien. The comparisons of data mining techniques for the predictive accuracy of probability of default of credit card clients. \emph{Expert Syst. Appl.}, 36(2, parte 1):2473--2480, 2009. doi:10.1016/j.eswa.2007.12.020.
+\end{thebibliography}
+\endgroup
+
+\end{document}
