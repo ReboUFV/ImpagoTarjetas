@@ -1,0 +1,432 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[spanish,es-tabla,es-noshorthands,es-nolists]{babel}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx,array}
+\usepackage{enumitem}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\graphicspath{{../figures/}}
+\setlist{itemsep=1pt,topsep=3pt}
+\setlength{\textfloatsep}{12pt plus 2pt minus 4pt}
+\setlength{\floatsep}{10pt plus 2pt minus 2pt}
+\urlstyle{same}
+
+% Resultados generados por src/main.py (no se escriben a mano)
+\input{../results/metricas.tex}
+
+% \figura[proporción alto/ancho del respaldo]{fichero}{anchura}
+% Si la figura todavía no se ha generado, dibuja un recuadro de respaldo.
+\newcommand{\figura}[3][0.6]{%
+  \IfFileExists{../figures/#2}%
+    {\includegraphics[width=#3]{#2}}%
+    {\fbox{\parbox[c][#1#3][c]{0.95#3}{\centering\footnotesize Falta \texttt{figures/\detokenize{#2}}}}}}
+
+\newcommand{\var}[1]{\texttt{#1}}
+
+\title{Proyecto Final de Aprendizaje Automático: \\ Predicción del impago de tarjetas de crédito con redes neuronales y algoritmos genéticos}
+\author{Jorge Rebollo y Enrique Cabranes \\ Grado en Ingeniería Matemática \\ Universidad Francisco de Vitoria}
+\date{Curso 2025--2026 \\ {\small Código: \url{https://github.com/ReboUFV/ImpagoTarjetas}}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Predecir el impago de un cliente de tarjeta de crédito es un problema de clasificación binaria desbalanceada con interés económico y regulatorio. En este trabajo usamos el conjunto \emph{Default of Credit Card Clients} (UCI; 30\,000 clientes de un banco de Taiwán, 22,1\,\% de impagos) para comparar una regresión logística con un perceptrón multicapa (MLP) y para estudiar dos usos de un algoritmo genético (GA) implementado por nosotros en NumPy: la selección de variables y el ajuste de hiperparámetros de la MLP. Todo el preprocesado se hace dentro de \emph{pipelines} de scikit-learn para evitar fugas de datos, el test (20\,\%) se reserva desde el principio y las decisiones se toman con validación cruzada estratificada. Además de la ROC-AUC y el F1, estimamos intervalos \emph{bootstrap}, repetimos la partición con varias semillas, comparamos el GA con una búsqueda aleatoria y medimos la equidad por sexo y edad. Las cuatro variables derivadas del historial de pagos mejoran claramente la regresión logística; en test, la regresión logística alcanza una AUC de \AUCtestLR{} y la MLP con hiperparámetros elegidos por el GA, \AUCtestMLPga{}, una ventaja pequeña pero con intervalo \emph{bootstrap} que excluye el cero. El GA reduce las variables más de un 50\,\% sin perder AUC en validación cruzada, aunque en test pierde algo más de lo previsto, e iguala o mejora ligeramente a la búsqueda aleatoria. Ningún modelo alcanza la AUC de 0,78 que nos fijamos. Discutimos también las limitaciones y las implicaciones éticas y legales.
+\end{abstract}
+
+%=====================================================================
+\section{Introducción}\label{sec:intro}
+
+Detrás de algo tan cotidiano como pagar con una tarjeta de crédito existe un problema de decisión complejo que las entidades financieras deben resolver cada mes: estimar qué clientes tienen una alta probabilidad de incurrir en impago. Aunque a primera vista pueda parecer un ejercicio puramente bancario, el \emph{credit scoring} tiene un impacto muy real en dos direcciones. Por un lado, un error al conceder crédito a quien no podrá devolverlo genera pérdidas económicas directas; por otro, rechazar erróneamente a un cliente solvente limita su acceso a financiación. Precisamente por ese peso en la vida de las personas, el marco europeo actual exige que estos sistemas, considerados de alto riesgo \cite{reglamento_ia} (Anexo~III, punto 5.b), no solo acierten, sino que sean auditables, interpretables y vigilen posibles sesgos discriminatorios.
+
+Al plantear este proyecto, no queríamos limitarnos a descargar un conjunto de datos y probar modelos de forma aislada hasta obtener una métrica aceptable. Nuestra motivación principal fue aprovechar el problema real del impago de tarjetas de crédito (utilizando el conjunto de datos de referencia del repositorio de la UCI \cite{yeh_uci} con 30\,000 clientes reales) como hilo conductor para integrar de forma coherente los tres grandes bloques de la asignatura: el aprendizaje supervisado clásico, las redes neuronales y la computación evolutiva.
+
+En el sector financiero, la regresión logística sigue siendo el estándar por su sencillez y facilidad de interpretación. Sin embargo, el comportamiento de pago de un cliente a lo largo de seis meses suele esconder relaciones no lineales e interacciones entre variables (como el límite de crédito, el importe facturado y los retrasos acumulados) que un modelo lineal puede pasar por alto. Esto nos llevó a plantearnos dos preguntas muy concretas que guían todo el trabajo: en primer lugar, si un modelo no lineal como un perceptrón multicapa (MLP) aporta una ventaja real frente a la regresión logística; y en segundo lugar, si un algoritmo genético (GA) es capaz de seleccionar un subconjunto mucho más reducido de variables y ajustar hiperparámetros manteniendo la capacidad discriminante del modelo completo.
+
+Creemos que este enfoque tiene un valor práctico claro. En un escenario donde la normativa empuja hacia modelos más transparentes y sencillos de auditar, demostrar que se puede reducir la complejidad del modelo, eliminando variables redundantes mediante búsqueda evolutiva sin sacrificar rendimiento predictivo ni ignorar la equidad sobre atributos sensibles como el sexo o la edad, resulta mucho más útil que buscar una ``caja negra'' ligeramente más precisa.
+
+Como estudiantes, lo que más nos motivaba era escoger un problema real que sufren los bancos día a día. Nos llamó la atención la cantidad de personas que cometen impagos, en este caso de tarjetas bancarias, y de qué manera podíamos darle solución con los conocimientos adquiridos en la asignatura.
+
+El conjunto de datos es un \emph{benchmark} clásico asociado al trabajo de Yeh y Lien \cite{yeh2009}, que compararon seis técnicas de minería de datos para estimar la probabilidad de impago. Nuestra aportación no es un modelo nuevo, sino un estudio cuidadoso y reproducible con herramientas de la asignatura: (i) un protocolo sin fuga de datos, con el umbral elegido fuera del test, intervalos de confianza y repetición con varias semillas; (ii) un GA escrito desde cero que sigue paso a paso el esquema de clase, aplicado a dos problemas distintos y comparado con una búsqueda aleatoria; y (iii) un análisis de equidad que mide cuánto cuesta en AUC prescindir de los atributos protegidos. Las preguntas anteriores se concretan en tres hipótesis, planteadas en la propuesta y ajustadas en la Entrega~2 (Anexo~\ref{anx:cambios}):
+\begin{itemize}
+\item \textbf{H1:} la MLP supera a la regresión logística (LR) en ROC-AUC sobre el conjunto de test.
+\item \textbf{H2:} la selección de variables con GA reduce el número de variables al menos un 40\,\% con una pérdida de ROC-AUC $\le 0{,}005$ respecto al modelo con todas las variables candidatas.
+\item \textbf{H3:} el GA de hiperparámetros iguala o mejora a una búsqueda aleatoria con el mismo número de evaluaciones.
+\end{itemize}
+La propuesta fijaba además como objetivo una ROC-AUC $\ge 0{,}78$ con el mejor modelo. El artículo describe los datos (Sección~\ref{sec:datos}), la metodología (Sección~\ref{sec:metodo}), los experimentos (Sección~\ref{sec:exp}) y las conclusiones (Sección~\ref{sec:concl}).
+
+%=====================================================================
+\section{Descripción del problema y de los datos}\label{sec:datos}
+
+\subsection{El conjunto de datos}
+El conjunto \emph{Default of Credit Card Clients} \cite{yeh_uci} recoge 30\,000 clientes de un banco taiwanés entre abril y septiembre de 2005, con 23 variables explicativas y sin valores faltantes. La variable objetivo indica si el cliente impagó el mes siguiente: hay 6\,636 impagos (22,1\,\%), un desbalanceo de aproximadamente 3,5:1. Las variables son: \var{LIMIT\_BAL} (crédito concedido, en dólares de Taiwán); \var{SEX}, \var{EDUCATION}, \var{MARRIAGE} y \var{AGE} (demográficas; las tres primeras, categóricas); \var{PAY\_0}, \var{PAY\_2}, \dots, \var{PAY\_6} (estado de pago de septiembre a abril: $-1$ = puntual, $1$--$8$ = meses de retraso, $9$ = nueve o más); \var{BILL\_AMT1--6} (importe facturado cada mes) y \var{PAY\_AMT1--6} (importe pagado cada mes).
+
+\subsection{Análisis exploratorio}
+La Figura~\ref{fig:eda} resume el análisis exploratorio. Un clasificador trivial que siempre predice ``no impago'' acierta un 78\,\% de las veces (Figura~\ref{fig:eda}a), así que la exactitud no sirve como métrica. El retraso del último mes (\var{PAY\_0}) es la variable más relacionada con el objetivo: la tasa de impago se dispara a partir de dos meses de retraso (Figura~\ref{fig:eda}b). Los importes facturados \var{BILL\_AMT1--6} están muy correlacionados entre sí (Figura~\ref{fig:eda}c), lo que indica redundancia que un método de selección de variables puede aprovechar. Por último, los clientes que impagan tienen en general un límite de crédito menor (\texttt{figures/limite\_credito.png}), coherente con que el banco ya asigna menos crédito a perfiles de más riesgo.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[b]{0.3\textwidth}\centering\figura[0.71]{clases.png}{\linewidth}\\{\footnotesize (a) Distribución de clases}\end{minipage}\hfill
+\begin{minipage}[b]{0.36\textwidth}\centering\figura[0.61]{retraso_pay0.png}{\linewidth}\\{\footnotesize (b) Tasa de impago según \var{PAY\_0}}\end{minipage}\hfill
+\begin{minipage}[b]{0.3\textwidth}\centering\figura[0.86]{correlaciones.png}{\linewidth}\\{\footnotesize (c) Matriz de correlaciones}\end{minipage}
+\caption{Análisis exploratorio: desbalanceo de clases, tasa de impago según el retraso del último mes y correlaciones entre variables.}\label{fig:eda}
+\end{figure}
+
+\subsection{Calidad de los datos y limpieza}
+Aunque la ficha de UCI declara que no hay valores faltantes, el fichero contiene códigos no documentados. \var{EDUCATION} toma los valores 0 (14 registros), 5 (280) y 6 (51), 345 en total, que agrupamos con el código 4 en una categoría ``otros'' de 468 registros. \var{MARRIAGE} vale 0 en 54 registros, que pasan a la categoría 3 (``otros''). Agrupar es una decisión conservadora: son pocos registros de significado desconocido, y darles categoría propia invitaría al modelo a sobreajustarlos. Por último, \var{PAY\_x} toma los valores $-2$ y $0$, que la ficha no describe; los conservamos como ordinales, porque siguen el orden ``menos retraso $\rightarrow$ más retraso'' y eliminarlos supondría perder gran parte de los registros.
+
+\subsection{Ingeniería de características}
+A partir de los seis meses de historial construimos cuatro variables que resumen el comportamiento de pago:
+\begin{align*}
+\var{N\_MESES\_RETRASO} &= \textstyle\sum_{m} \mathbf{1}[\var{PAY}_m > 0], &
+\var{MAX\_RETRASO} &= \max\bigl(0, \max_m \var{PAY}_m\bigr),\\
+\var{UTILIZACION} &= \frac{\var{BILL\_AMT1}}{\var{LIMIT\_BAL}}, &
+\var{RATIO\_PAGO} &= \min\Bigl(1, \frac{\sum_m \var{PAY\_AMT}_m}{\sum_m \max(0, \var{BILL\_AMT}_m)}\Bigr),
+\end{align*}
+con $\var{RATIO\_PAGO}=1$ si no hay importe facturado positivo. El conjunto final tiene 27 variables (23 originales y 4 derivadas). La idea es dar al modelo lineal información agregada (``cuántas veces se ha retrasado'', ``qué parte de lo que debe paga'') que por sí mismo no puede construir.
+
+\subsection{Riesgos éticos y legales}
+El conjunto contiene tres atributos protegidos: sexo, edad y estado civil. Un modelo que los use, o que use variables correlacionadas con ellos, puede tratar de forma distinta a colectivos con el mismo riesgo real. La evaluación de solvencia es un sistema de alto riesgo según el Reglamento (UE) 2024/1689 \cite{reglamento_ia}, y el artículo~22 del RGPD limita las decisiones basadas únicamente en tratamiento automatizado. Además, los datos son de un único banco de Taiwán en 2005, en plena crisis de deuda de tarjetas, así que su \textbf{validez externa} es limitada. Por ello medimos la equidad, entrenamos una variante sin atributos protegidos y dejamos claro que el uso de este trabajo es exclusivamente académico.
+
+%=====================================================================
+\section{Metodología}\label{sec:metodo}
+
+\subsection{Protocolo experimental}
+\textbf{Partición.} Separamos un 20\,\% estratificado como test (semilla 42): \NTrain{} clientes de entrenamiento y \NTest{} de test. El test no se usa para ninguna decisión (modelo, hiperparámetros, umbral ni variables). \textbf{Preprocesado sin fuga.} Un \texttt{ColumnTransformer} aplica codificación \emph{one-hot} a \var{SEX}, \var{EDUCATION} y \var{MARRIAGE} y estandarización al resto, dentro de un \texttt{Pipeline} \cite{sklearn}: medias y desviaciones se calculan solo con la parte de entrenamiento de cada pliegue. \textbf{Validación.} Validación cruzada (CV) estratificada de 5 pliegues sobre el entrenamiento para comparar modelos (3 dentro de los GA, por coste). \textbf{Umbral.} Con las probabilidades \emph{out-of-fold} elegimos el umbral $\tau$ que maximiza el F1 de la clase impago y lo aplicamos sin cambios al test. \textbf{Evaluación final.} Cada modelo se reentrena con todo el entrenamiento y se evalúa una sola vez en test.
+
+\subsection{Métricas}
+La métrica principal es la \textbf{ROC-AUC}. Hanley y McNeil \cite{hanley} mostraron que el área bajo la curva ROC equivale a la probabilidad de que el modelo puntúe más alto a un positivo que a un negativo elegidos al azar:
+\begin{equation}
+\mathrm{AUC} = P\bigl(s(\mathbf{x}^{+}) > s(\mathbf{x}^{-})\bigr) \approx \frac{1}{n_{+}n_{-}} \sum_{i:\,y_i=1}\ \sum_{j:\,y_j=0} \mathbf{1}[s_i > s_j].
+\end{equation}
+Esta interpretación la hace adecuada aquí por tres motivos: no depende del umbral, no le afecta la proporción de clases y mide justo lo que se pide a un \emph{scoring}, ordenar a los clientes por riesgo. Como al final hay que decidir, también reportamos, con el umbral $\tau$, la precisión $P$, el \emph{recall} $R$ (o TPR) y $F_1 = 2PR/(P+R)$ de la clase impago. La referencia mínima es un \texttt{DummyClassifier} (AUC $=0{,}5$).
+
+\subsection{Modelos supervisados}
+\textbf{Regresión logística.} Modela $P(y=1\mid\mathbf{x}) = \sigma(\mathbf{w}^\top\mathbf{x}+b)$, con $\sigma(z)=1/(1+e^{-z})$, minimizando la entropía cruzada con penalización L2 ($C=1$). Usamos \texttt{class\_weight='balanced'}, que pondera cada ejemplo de forma inversamente proporcional a la frecuencia de su clase. Es el estándar del sector: rápida, estable e interpretable.
+
+\textbf{Perceptrón multicapa.} Una MLP con capas densas y activación ReLU calcula $\mathbf{h}^{(\ell)} = \max(0, W^{(\ell)}\mathbf{h}^{(\ell-1)}+\mathbf{b}^{(\ell)})$ y termina en una neurona sigmoide \cite{geron}. Puede capturar no linealidades e interacciones (por ejemplo, entre el retraso y la utilización del crédito) que la LR solo ve si se las damos construidas. La configuración de partida, de la Entrega~2, es \texttt{MLPClassifier} con capas $(32,16)$, $\alpha=10^{-3}$ (penalización L2), optimizador Adam y \texttt{early\_stopping} (se reserva un 10\,\% del entrenamiento y se para cuando la métrica de validación deja de mejorar). \texttt{MLPClassifier} no admite \texttt{class\_weight}, por lo que el desbalanceo se compensa con el umbral $\tau$.
+
+\subsection{Algoritmo genético}\label{sec:ga}
+Los algoritmos genéticos \cite{holland,goldberg} buscan en espacios discretos imitando la selección natural: una población de soluciones codificadas evoluciona mediante selección, cruce y mutación. Son adecuados aquí porque el espacio de subconjuntos de variables ($2^{23}\approx 8{,}4\cdot 10^6$) es discreto, no derivable y con interacciones entre variables, lo que descarta los métodos de gradiente y hace inviable la búsqueda exhaustiva. Implementamos un único motor de GA en NumPy con la terminología de clase (Figura~\ref{fig:pseudo}):
+(i) \emph{codificación del cromosoma} binaria (un bit por variable en selección; varios bits por hiperparámetro); (ii) \emph{población inicial} de $N$ cromosomas aleatorios; (iii) \emph{evaluación de la aptitud} con la AUC media en CV de 3 pliegues; (iv) \emph{selección por torneo} de tamaño 2 (gana el mejor de dos individuos elegidos al azar); (v) \emph{cruce de un punto} con $p_c=0{,}7$ y \emph{mutación por volteo de bit} con $p_m=1/L$ por bit, siendo $L$ la longitud del cromosoma; (vi) \emph{nueva población con elitismo} (los $n_e=2$ mejores pasan intactos); y (vii) \emph{condiciones de terminación}: $G$ generaciones como máximo o $P$ seguidas sin mejora. Las aptitudes se guardan en una caché indexada por el cromosoma, de modo que un individuo repetido (por ejemplo, un élite) no se vuelve a entrenar; el número de \emph{evaluaciones} que reportamos es el de cromosomas distintos evaluados.
+
+\begin{figure}[t]
+\centering
+\fbox{\begin{minipage}{0.93\textwidth}\small
+\textbf{Entrada:} población $N$, generaciones máximas $G$, paciencia $P$, $p_c$, $p_m$, élite $n_e$, función de aptitud $f$.
+\begin{enumerate}[label=\arabic*:,leftmargin=2em,itemsep=0pt,topsep=2pt]
+\item $t \gets 0$; generar $\mathcal{P}_0$ con $N$ cromosomas binarios aleatorios; $\textit{sin\_mejora}\gets 0$.
+\item \textbf{mientras} $t < G$ \textbf{y} $\textit{sin\_mejora} < P$ \textbf{hacer}
+\item \quad Evaluar $f(c)$ para cada $c\in\mathcal{P}_t$ (consultando primero la caché).
+\item \quad \textbf{si} la mejor aptitud de $\mathcal{P}_t$ supera a la mejor histórica \textbf{entonces} guardarla y $\textit{sin\_mejora}\gets 0$
+\item \quad \textbf{si no} $\textit{sin\_mejora}\gets \textit{sin\_mejora}+1$
+\item \quad $\mathcal{P}_{t+1} \gets$ los $n_e$ mejores de $\mathcal{P}_t$ \hfill (elitismo)
+\item \quad \textbf{mientras} $|\mathcal{P}_{t+1}| < N$ \textbf{hacer}
+\item \quad\quad $p_1, p_2 \gets$ ganadores de dos torneos de tamaño 2 sobre $\mathcal{P}_t$ \hfill (selección)
+\item \quad\quad con probabilidad $p_c$: elegir un punto $k$ al azar e intercambiar las colas \hfill (cruce)
+\item \quad\quad voltear cada bit de los hijos con probabilidad $p_m$ y añadirlos a $\mathcal{P}_{t+1}$ \hfill (mutación)
+\item \quad $t \gets t+1$
+\item \textbf{devolver} el mejor cromosoma encontrado y su aptitud.
+\end{enumerate}
+\end{minipage}}
+\caption{Pseudocódigo del algoritmo genético propio (\texttt{src/ga.py}), común a los tres experimentos.}\label{fig:pseudo}
+\end{figure}
+
+\textbf{GA de selección de variables.} El cromosoma tiene un bit por variable candidata ($1$ = incluida) y la aptitud de un subconjunto con $k$ variables activas de $d$ candidatas es
+\begin{equation}\label{eq:aptitud}
+f(\mathbf{c}) = \overline{\mathrm{AUC}}_{\mathrm{CV3}}\bigl(\text{LR}; \mathbf{c}\bigr) - \lambda\,\frac{k}{d}, \qquad \lambda = 0{,}01,
+\end{equation}
+donde el segundo término penaliza la complejidad: a igualdad de AUC se prefiere el subconjunto más pequeño. La LR es el modelo de aptitud por ser rápida. Configuración: $N=20$, $G=30$, $P=8$. Hacemos dos versiones: el \textbf{GA v1} (Entrega~2) sobre las $d=23$ variables originales, y el \textbf{GA v2} sobre las 27 variables \emph{menos} los atributos protegidos \var{SEX}, \var{AGE} y \var{MARRIAGE} ($d=24$). La v2 persigue dos cosas: aprovechar las variables derivadas y evitar que el GA elija atributos protegidos, como ocurrió en la v1. Para contrastar H2, cada subconjunto se compara con la LR entrenada con todas sus candidatas.
+
+\textbf{GA de hiperparámetros de la MLP.} El cromosoma de \HPbits{} bits concatena cuatro genes que una función de mapeo (Anexo~\ref{anx:decod}) convierte en: neuronas de la primera capa ($8$--$128$), neuronas de la segunda capa ($0$--$64$; $0$ significa una sola capa oculta), $\log_{10}\alpha\in[-5,-1]$ y $\log_{10}$ de la tasa de aprendizaje inicial $\in[-4,-2]$. Los dos últimos se buscan en escala logarítmica porque su efecto depende del orden de magnitud. La aptitud es la AUC media en CV de 3 pliegues sobre una submuestra estratificada de 8\,000 clientes del entrenamiento, para que cada evaluación sea asumible (una MLP es mucho más cara de entrenar que una LR). Configuración: $N=10$, $G=10$, $P=4$. Las variables de entrada son las del GA v2 si mejoran la AUC CV-5 de la LR con las 27 variables, y las 27 en caso contrario. La MLP final se reentrena con todo el entrenamiento y se evalúa como el resto de modelos.
+
+\textbf{Comparación con búsqueda aleatoria (H3).} Bergstra y Bengio \cite{bergstra} mostraron que la búsqueda aleatoria es una referencia exigente para optimizar hiperparámetros, porque explora bien las dimensiones importantes cuando son pocas. Por eso comparamos el GA con una búsqueda aleatoria que evalúa cromosomas distintos elegidos al azar en el mismo espacio, con la misma aptitud y \emph{el mismo número de evaluaciones} que hizo el GA, repitiendo ambos con 3 semillas (42, 43 y 44).
+
+\subsection{Robustez, diagnóstico, equidad y análisis no supervisado}
+\textbf{Intervalos \emph{bootstrap}.} Una partición de test da una única cifra de AUC. Para cuantificar su incertidumbre remuestreamos el test con reemplazo 1\,000 veces \cite{efron}, recalculamos con los mismos índices la AUC de la LR, la de la MLP con hiperparámetros del GA y su diferencia (\emph{bootstrap} pareado), y tomamos los percentiles 2,5 y 97,5 como intervalo de confianza (IC) del 95\,\%. Si el IC de la diferencia contiene el cero, la diferencia no es concluyente.
+
+\textbf{Repetición de la partición.} Repetimos la partición 80/20 con 5 semillas (0--4) y reentrenamos la LR y la MLP $(32,16)$ con las 27 variables, para separar el efecto del modelo del efecto del reparto concreto de los datos.
+
+\textbf{Curvas de aprendizaje.} Representamos la AUC de entrenamiento y de validación (CV-5) frente al tamaño del entrenamiento (del 10 al 100\,\%) para la LR y la MLP $(32,16)$. Una brecha grande indica sobreajuste (varianza); dos curvas bajas y juntas, subajuste (sesgo).
+
+\textbf{Equidad.} En test y con el umbral $\tau$ medimos, por sexo y por grupo de edad ($<30$, $30$--$45$, $>45$ años), la TPR (proporción de impagos detectados; su igualdad es la \emph{igualdad de oportunidades}) y la tasa de positivos predichos (su igualdad es la \emph{paridad demográfica}), para la LR con las 27 variables y para la LR sin \var{SEX}, \var{AGE} ni \var{MARRIAGE}.
+
+\textbf{Análisis no supervisado.} Aplicamos $k$-means a las 27 variables estandarizadas de todo el conjunto, con $k\in\{2,\dots,6\}$ elegido por el coeficiente de silueta (calculado en una muestra de 5\,000 clientes), y proyectamos los datos en sus dos primeras componentes principales (PCA) para visualizarlos. La etiqueta de impago no se usa para agrupar, solo para describir los grupos.
+
+\subsection{Implementación y reproducibilidad}
+\begin{sloppypar}
+Repositorio: \url{https://github.com/ReboUFV/ImpagoTarjetas} \cite{repo}. Usamos solo scikit-learn \cite{sklearn}, NumPy, pandas y matplotlib; el GA es propio. El código está en \texttt{src/} (\texttt{datos.py}, \texttt{eda.py}, \texttt{modelos.py}, \texttt{ga.py}, \texttt{ga\_hp.py}, \texttt{robustez.py}, \texttt{equidad.py} y \texttt{main.py}, que ejecuta todo; detalle en el Anexo~\ref{anx:impl}), y las figuras, los resultados y este artículo, en \texttt{figures/}, \texttt{results/} e \texttt{informe/}. Para reproducir: \texttt{python -m venv .venv}, activar el entorno, \texttt{pip install -r requirements.txt} y \texttt{python src/main.py}. Las semillas están fijadas y todas las cifras del artículo se leen automáticamente de \texttt{results/metricas.tex}. La ejecución completa tardó \TiempoTotal{}~min en nuestro equipo (12 núcleos).
+\end{sloppypar}
+
+%=====================================================================
+\section{Experimentos y resultados}\label{sec:exp}
+
+\subsection{Comparación de modelos (H1)}
+La Tabla~\ref{tab:res} reúne todos los modelos y la Figura~\ref{fig:roc}a muestra las curvas ROC en test.
+
+\begin{table}[t]
+\centering\small
+\caption{Resultados principales. AUC CV: media (± desviación típica) en el entrenamiento, 5 pliegues. F1, \emph{recall}, precisión y umbral $\tau$: clase impago en test, con el $\tau$ elegido por F1 \emph{out-of-fold}. ``---'': no aplica o no calculado.}\label{tab:res}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Modelo} & \textbf{Var.} & \textbf{AUC CV} & \textbf{AUC test} & \textbf{F1} & \textbf{Recall} & \textbf{Prec.} & $\boldsymbol{\tau}$ \\
+\midrule
+\texttt{DummyClassifier} & --- & \AUCcvDummy & --- & --- & --- & --- & --- \\
+LR, 23 originales & 23 & \AUCcvLRorig & \AUCtestLRorig & --- & --- & --- & --- \\
+LR, GA v1 & \GAnVars & \GAaucCV & \GAaucTest & --- & --- & --- & --- \\
+LR, sin protegidos & 24 & \AUCcvLRsinprot & \AUCtestLRsinprot & --- & --- & --- & --- \\
+LR, GA v2 & \GAdosNVars & \GAdosAUCcv & \GAdosAUCtest & --- & --- & --- & --- \\
+LR, todas (orig.\ + deriv.) & 27 & \AUCcvLR{} ± \AUCcvLRsd & \AUCtestLR & \FtestLR & \RecalltestLR & \PrectestLR & \UmbralLR \\
+MLP $(32,16)$, Entrega 2 & 27 & \AUCcvMLP{} ± \AUCcvMLPsd & \AUCtestMLP & \FtestMLP & \RecalltestMLP & \PrectestMLP & \UmbralMLP \\
+MLP, hiperparámetros GA & 27 &\AUCcvMLPga & \AUCtestMLPga & \FtestMLPga & \RecalltestMLPga & \PrectestMLPga & \UmbralMLPga \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Lo primero que muestra la tabla es el efecto de la ingeniería de características: la LR pasa de \AUCtestLRorig{} con las 23 variables originales a \AUCtestLR{} con las 27, unas cuatro centésimas, la mayor mejora de todo el estudio. Todos los modelos superan con claridad al \texttt{DummyClassifier}. Para H1, la comparación relevante es entre la LR con todas las variables y las dos MLP. En esta partición, la MLP de la Entrega~2 empata con la LR (\AUCtestMLP{} frente a \AUCtestLR), mientras que la MLP con hiperparámetros del GA llega a \AUCtestMLPga, el mejor resultado en test, aunque sigue por debajo del objetivo de 0,78 de la propuesta. Como el GA no mejoró a la LR con las 27 variables en CV, la MLP final usa las 27 variables (Sección~\ref{sec:ga}). Los umbrales elegidos son muy distintos (\UmbralLR{} para la LR frente a \UmbralMLP{} y \UmbralMLPga{} para las MLP), lo que es esperable: la LR se entrena con pesos de clase y sus probabilidades se desplazan hacia arriba, mientras que la MLP aprende la proporción real de impagos (22\,\%). Por eso solo tiene sentido comparar las métricas con umbral después de ajustarlo en CV. Con su umbral, la MLP del GA tiene algo más de F1 (\FtestMLPga{} frente a \FtestLR) gracias a una precisión mayor (\PrectestMLPga{} frente a \PrectestLR), a cambio de detectar menos impagos (\emph{recall} \RecalltestMLPga{} frente a \RecalltestLR). Es decir, no domina a la LR: cuál conviene depende de si preocupa más dejar pasar impagos o rechazar a buenos clientes.
+El coste también cuenta: la CV de 5 pliegues de la LR tarda \TiempoLR{}~s y la de la MLP $(32,16)$, \TiempoMLP{}~s, además de perder la interpretación directa de los coeficientes. Una ganancia de una o dos centésimas de AUC puede compensar en un banco con millones de clientes, pero no es evidente en un contexto donde la auditabilidad es obligatoria.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[b]{0.31\textwidth}\centering\figura[0.9]{roc_test.png}{\linewidth}\\{\footnotesize (a) Curvas ROC en test}\end{minipage}\hfill
+\begin{minipage}[b]{0.66\textwidth}\centering\figura[0.4]{curvas_aprendizaje.png}{\linewidth}\\{\footnotesize (b) Curvas de aprendizaje (LR y MLP $(32,16)$)}\end{minipage}
+\caption{(a) Curvas ROC en test de la LR con las 27 variables, la LR con las variables del GA v2 y la MLP con hiperparámetros del GA. (b) AUC de entrenamiento y de validación (CV-5) frente al tamaño del entrenamiento; la banda es ± una desviación típica entre pliegues.}\label{fig:roc}
+\end{figure}
+
+\subsection{Robustez de la comparación}
+Las diferencias entre modelos son del orden de centésimas, y una sola partición de test no basta para afirmar que sean reales. La Tabla~\ref{tab:robustez} muestra los IC \emph{bootstrap} del 95\,\% y la AUC de test media con 5 particiones distintas.
+
+\begin{table}[t]
+\centering\small
+\caption{Robustez de la AUC de test. Izquierda: IC \emph{bootstrap} pareado del 95\,\% (1\,000 remuestreos del test de la partición principal). Derecha: media ± desviación típica con 5 particiones 80/20 (semillas 0--4).}\label{tab:robustez}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Modelo} & \textbf{IC 95\,\% \emph{bootstrap}} & \textbf{5 particiones} \\
+\midrule
+LR, todas & {[}\ICLRinf, \ICLRsup{]} & \SemLRmedia{} ± \SemLRsd \\
+MLP, hiperparámetros GA & {[}\ICMLPinf, \ICMLPsup{]} & --- \\
+MLP $(32,16)$ & --- & \SemMLPmedia{} ± \SemMLPsd \\
+\midrule
+Diferencia (MLP GA) $-$ LR & {[}\DifInf, \DifSup{]}; media \DifMedia & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+H1 debe juzgarse con esta tabla y no solo con la Tabla~\ref{tab:res}: si el IC de la diferencia contiene el cero, no podemos afirmar que un modelo sea mejor que el otro con estos datos. El IC de la diferencia entre la MLP del GA y la LR es [\DifInf, \DifSup] y \textbf{no contiene el cero}. Las particiones repetidas apuntan en la misma dirección incluso con la MLP $(32,16)$ sin ajustar: \SemMLPmedia{} ± \SemMLPsd{} frente a \SemLRmedia{} ± \SemLRsd{} de la LR. Esto revela que la partición de semilla 42 fue especialmente desfavorable para la MLP de la Entrega~2, cuyo empate con la LR era en parte azar del reparto. Por tanto, \textbf{H1 se confirma}, con una ventaja modesta de una a dos centésimas de AUC, del orden de la variación entre particiones.
+El \emph{bootstrap} solo recoge la incertidumbre debida a la muestra de test, no la del entrenamiento; la repetición de la partición complementa esa información.
+
+\subsection{Diagnóstico de sobreajuste y subajuste}
+La Figura~\ref{fig:roc}b muestra las curvas de aprendizaje. En la LR, las curvas de entrenamiento y validación convergen hacia 0,765 a partir de unos 9\,000 ejemplos y luego se mantienen planas: es un caso de \textbf{subajuste} (sesgo). El límite está en la capacidad del modelo lineal y en la información de las variables, y más datos no lo mejorarían. En la MLP la validación sigue subiendo hasta el final, y queda una brecha de unas dos centésimas con el entrenamiento (cerca de 0,795 frente a 0,777): hay algo de varianza, contenida por la penalización L2 y la parada temprana, y más datos aún podrían ayudar un poco. En la Entrega~2 la MLP perdía más AUC entre CV y test que la LR; las particiones repetidas muestran que aquello se debía sobre todo a la partición concreta y no a un sobreajuste grave.
+
+\subsection{Selección de variables con el GA (H2)}
+La Figura~\ref{fig:ga} muestra la evolución de las dos versiones del GA y la Tabla~\ref{tab:ga} resume los subconjuntos. El GA v1 se detuvo tras \GAgens{} generaciones (\GAevals{} evaluaciones, \GAtiempo{}~min) y el v2 tras \GAdosGens{} generaciones (\GAdosEvals{} evaluaciones).
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[t]{0.48\textwidth}\centering\figura[0.65]{ga_evolucion.png}{0.85\linewidth}\\{\footnotesize (a) GA v1: 23 variables originales}\end{minipage}\hfill
+\begin{minipage}[t]{0.48\textwidth}\centering\figura[0.65]{ga2_evolucion.png}{0.85\linewidth}\\{\footnotesize (b) GA v2: 24 candidatas sin atributos protegidos}\end{minipage}
+\caption{Evolución de la mejor aptitud y de la aptitud media por generación en el GA de selección de variables.}\label{fig:ga}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\caption{GA de selección de variables frente a su referencia (LR con todas las candidatas). H2 exige una reducción $\ge 40$\,\% y una pérdida de AUC de test $\le 0{,}005$.}\label{tab:ga}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}lccccX@{}}
+\toprule
+ & \textbf{Var.} & \textbf{Reducción} & \textbf{AUC CV} & \textbf{AUC test} & \textbf{Variables elegidas} \\
+\midrule
+GA v1 & \GAnVars/23 & \GAreduccion\,\% & \GAaucCV & \GAaucTest & \raggedright\GAvars\arraybackslash \\
+Referencia v1 & 23 & --- & \AUCcvLRorig & \AUCtestLRorig & las 23 originales \\
+\midrule
+GA v2 & \GAdosNVars/24 & \GAdosReduccion\,\% & \GAdosAUCcv & \GAdosAUCtest & \raggedright\GAdosVars\arraybackslash \\
+Referencia v2 & 24 & --- & \AUCcvLRsinprot & \AUCtestLRsinprot & las 27 menos \var{SEX}, \var{AGE}, \var{MARRIAGE} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+En la v1, el GA redujo las variables un \GAreduccion\,\%, muy por encima del 40\,\% exigido, pero la pérdida de AUC en test superó el margen de 0,005 y el subconjunto incluía \var{SEX}. Esto ilustra dos riesgos de la selección automática: optimiza la AUC de CV, que no es exactamente la de test, y no tiene en cuenta consideraciones éticas salvo que se impongan en la codificación. La v2 hace precisamente eso: los atributos protegidos no forman parte del cromosoma. El GA v2 se queda con \GAdosNVars{} de 24 variables (reducción del \GAdosReduccion\,\%) y elige \emph{las cuatro} variables derivadas, lo que confirma su valor. En CV no pierde nada (\GAdosAUCcv{} frente a \AUCcvLRsinprot), pero en test baja de \AUCtestLRsinprot{} a \GAdosAUCtest, una pérdida de 0,007, de nuevo algo por encima del margen de 0,005. Así, \textbf{H2 se cumple solo en parte} en las dos versiones: la reducción supera con creces el 40\,\%, pero la pérdida en test excede ligeramente el margen. Esa pérdida es en todo caso muy inferior a la anchura del IC \emph{bootstrap} de la AUC (unas tres centésimas), por lo que no es distinguible del ruido del test.
+Además, el GA v2 agotó las 30 generaciones mejorando muy despacio, señal de que con más generaciones podría afinar algo más. El número de evaluaciones es ínfimo frente a las $2^{23}$ o $2^{24}$ combinaciones posibles, lo que muestra la ventaja de una búsqueda poblacional guiada.
+\subsection{Hiperparámetros de la MLP con el GA (H3)}
+Con la semilla 42, el GA de hiperparámetros se detuvo tras \HPgens{} generaciones, \HPevals{} evaluaciones y \HPtiempo{}~min. La mejor configuración tiene \HPneuronasUno{} neuronas en la primera capa y \HPneuronasDos{} en la segunda (0 = una sola capa), $\alpha=$~\HPalpha{} y tasa de aprendizaje inicial \HPlr{}, con una AUC CV-3 de \HPaucCV{} en la submuestra. La Figura~\ref{fig:hp} y la Tabla~\ref{tab:rs} comparan el GA con la búsqueda aleatoria.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[b]{0.36\textwidth}\centering\figura[0.65]{ga_hp_evolucion.png}{\linewidth}\\{\footnotesize (a) Evolución del GA (semilla 42)}\end{minipage}\hfill
+\begin{minipage}[b]{0.61\textwidth}\centering\figura[0.4]{ga_vs_rs.png}{\linewidth}\\{\footnotesize (b) GA frente a búsqueda aleatoria (3 semillas)}\end{minipage}
+\caption{Optimización de hiperparámetros de la MLP: evolución de la aptitud del GA y comparación con una búsqueda aleatoria con el mismo número de evaluaciones.}\label{fig:hp}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\caption{Mejor AUC CV-3 (submuestra de 8\,000 clientes) encontrada por el GA y por la búsqueda aleatoria con el mismo número de evaluaciones; media ± desviación típica en 3 semillas.}\label{tab:rs}
+\begin{tabular}{@{}lc@{}}
+\toprule
+\textbf{Método} & \textbf{Mejor AUC CV-3} \\
+\midrule
+Algoritmo genético & \GAhpMedia{} ± \GAhpSd \\
+Búsqueda aleatoria & \RSMedia{} ± \RSSd \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+El GA obtiene una AUC algo mayor que la búsqueda aleatoria en las tres semillas, con una diferencia media de unas dos milésimas (\GAhpMedia{} frente a \RSMedia), del orden de la desviación típica entre semillas. \textbf{H3 se cumple} en los términos en que la planteamos, ya que el GA iguala o mejora a la búsqueda aleatoria, pero la mejora no es significativa: con 3 semillas, la conclusión debe ser prudente. Además, el presupuesto es muy reducido (población de 10 durante pocas generaciones), un régimen en el que la búsqueda aleatoria es especialmente competitiva \cite{bergstra}: el GA necesita varias generaciones para que la selección y el cruce aprovechen la información acumulada. Por último, la configuración óptima en la submuestra no tiene por qué serlo con todo el entrenamiento; por eso la MLP final se reentrena con todos los datos (última fila de la Tabla~\ref{tab:res}).
+
+\subsection{Equidad}
+La Tabla~\ref{tab:equidad} muestra la TPR y la tasa de positivos por grupo para la LR con y sin atributos protegidos (en el repositorio, \texttt{figures/equidad.png} lo representa gráficamente).
+
+\begin{table}[t]
+\centering\small
+\caption{Equidad de la LR en test con su umbral: TPR (impagos detectados) y tasa de positivos predichos por grupo, con las 27 variables (con) y sin \var{SEX}, \var{AGE} ni \var{MARRIAGE} (sin).}\label{tab:equidad}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+ & \textbf{Grupo} & \textbf{TPR (con)} & \textbf{TPR (sin)} & \textbf{Tasa de positivos (con)} \\
+\midrule
+Sexo & Hombres & \TPRhombres & \TPRhombresSP & \TPPhombres \\
+     & Mujeres & \TPRmujeres & \TPRmujeresSP & \TPPmujeres \\
+\midrule
+Edad & $<30$ & \TPRjoven & \TPRjovenSP & --- \\
+     & $30$--$45$ & \TPRmedio & \TPRmedioSP & --- \\
+     & $>45$ & \TPRmayor & \TPRmayorSP & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Quitar los atributos protegidos apenas cuesta AUC: \AUCtestLRsinprot{} sin ellos frente a \AUCtestLR{} con ellos. Además, acerca a hombres y mujeres. Con los atributos, la LR detecta algo más los impagos de los hombres (TPR \TPRhombres{} frente a \TPRmujeres) y, sobre todo, señala como impagadores a más hombres (tasa de positivos \TPPhombres{} frente a \TPPmujeres). Sin ellos, la diferencia de TPR baja de 0,012 a 0,007 y la de tasa de positivos, de 0,048 a 0,020 (\texttt{results/resumen.json}). Por edad, el grupo de 30--45 años es el que peor sale en ambos modelos (TPR \TPRmedio{} con y \TPRmedioSP{} sin), y quitar la edad no lo corrige.
+Estas cifras deben interpretarse con cuidado. Primero, en test hay unos 1\,300 impagos repartidos en grupos de pocos cientos, así que diferencias de TPR de un par de puntos están dentro del ruido. Segundo, quitar un atributo no elimina su información: \var{LIMIT\_BAL}, \var{EDUCATION} o el propio historial pueden actuar como \emph{proxies} de la edad o el sexo (``equidad por desconocimiento''). Tercero, cuando las tasas de impago de los grupos difieren, las distintas métricas de equidad no pueden igualarse a la vez, de modo que elegir cuál igualar es una decisión normativa, no técnica.
+
+\subsection{Análisis no supervisado}
+El coeficiente de silueta eligió $k=$~\KmeansK{} grupos (silueta \KmeansSil), con tasas de impago por grupo de \KmeansTasas{} (Figura~\ref{fig:pca}). Una silueta de 0,2 indica grupos poco separados, sin una estructura natural clara. Aun así, los grupos no son irrelevantes para el riesgo: el mayor (15\,265 clientes) concentra una tasa de impago del 27,6\,\%, frente al 22,1\,\% global, y los otros dos quedan por debajo de la media.
+Las primeras componentes están dominadas por los importes facturados, muy correlacionados entre sí (Figura~\ref{fig:eda}c), por lo que la estructura que capta $k$-means puede reflejar más el tamaño de la deuda que el comportamiento de pago. Por eso usamos este análisis solo de forma descriptiva.
+
+\begin{figure}[t]
+\centering
+\figura[0.3]{pca_kmeans.png}{0.78\textwidth}
+\caption{Análisis no supervisado: proyección PCA coloreada por clase y por grupo de $k$-means, y coeficiente de silueta según $k$.}\label{fig:pca}
+\end{figure}
+
+\subsection{Análisis crítico}
+\textbf{Una sola fuente de datos:} los IC \emph{bootstrap} y las particiones repetidas acotan la incertidumbre, pero diferencias de centésimas en AUC no deben generalizarse a otros bancos. \textbf{Umbral:} el que maximiza el F1 \emph{out-of-fold} es optimista, y maximizar F1 supone que un falso negativo y un falso positivo cuestan lo mismo, lo que en crédito no es cierto. \textbf{Sesgo de selección en los GA:} el mejor individuo se elige con la misma CV con la que se mide su aptitud, lo que infla su AUC CV (es el máximo de muchas estimaciones con ruido); por eso H2 se contrasta en test, y eso explica en parte que la AUC de los subconjuntos baje al pasar de CV a test. \textbf{Coste y submuestreo:} el GA de hiperparámetros solo es viable con una submuestra, CV de 3 pliegues y una población pequeña, lo que añade ruido a la aptitud y puede favorecer redes pequeñas. \textbf{Validez externa y ética:} Taiwán, 2005, crisis de deuda y atributos protegidos; el modelo no es trasladable a decisiones reales sin validarlo con datos actuales y cumplir los requisitos de un sistema de alto riesgo \cite{reglamento_ia}.
+
+%=====================================================================
+\section{Conclusiones, limitaciones y líneas futuras}\label{sec:concl}
+
+Hemos construido un estudio completo y reproducible de predicción del impago con regresión logística, perceptrón multicapa y un algoritmo genético propio. Las conclusiones principales son:
+\begin{enumerate}
+\item \textbf{La ingeniería de características es lo que más aporta.} Cuatro variables sencillas derivadas del historial de pagos mejoran la LR de \AUCtestLRorig{} a \AUCtestLR{} en test, más de lo que aporta cambiar de modelo.
+\item \textbf{H1 se confirma, con una ventaja modesta} (Tabla~\ref{tab:robustez}). La MLP con hiperparámetros del GA supera a la LR en test (\AUCtestMLPga{} frente a \AUCtestLR), con un IC de la diferencia que excluye el cero, y la MLP $(32,16)$ también gana en promedio en 5 particiones.
+\item \textbf{H2 se cumple solo en parte} (Tabla~\ref{tab:ga}). El GA reduce las variables un \GAreduccion\,\% (v1) y un \GAdosReduccion\,\% (v2), sin perder AUC en CV, pero en test pierde unas siete milésimas, algo más del margen de 0,005. La v2 muestra que los atributos protegidos pueden excluirse desde la propia codificación del cromosoma sin apenas coste.
+\item \textbf{H3 se cumple, pero sin diferencia significativa} (Tabla~\ref{tab:rs}). El GA iguala o mejora ligeramente a la búsqueda aleatoria en las tres semillas.
+\item \textbf{Equidad.} Prescindir de \var{SEX}, \var{AGE} y \var{MARRIAGE} deja la AUC de test en \AUCtestLRsinprot{} frente a \AUCtestLR{} y reduce las diferencias por sexo, aunque no las de edad.
+\item \textbf{Objetivo de la propuesta no alcanzado.} Ningún modelo llega a una AUC de 0,78 en test; el mejor se queda en \AUCtestMLPga{} (Tabla~\ref{tab:res}).
+\end{enumerate}
+
+\textbf{Limitaciones.} Además de las del análisis crítico: solo dos familias de modelos, sin los \emph{ensembles} que suelen dominar en datos tabulares; la MLP no pondera clases y depende del umbral; el umbral se elige por F1 y no por un coste económico; los GA usan presupuestos pequeños y pocas semillas; y la equidad se mide en grupos pequeños y sin intervalos de confianza.
+
+\textbf{Líneas futuras concretas.} (i) Elegir el umbral minimizando un coste asimétrico (por ejemplo, un falso negativo cinco veces más caro que un falso positivo). (ii) Añadir \texttt{HistGradient\allowbreak BoostingClassifier} de scikit-learn como referencia fuerte para datos tabulares, sin nuevas dependencias. (iii) Un GA multiobjetivo (AUC frente a número de variables) que dé el frente de Pareto en lugar de fijar $\lambda$. (iv) Validación cruzada anidada para seleccionar variables e hiperparámetros sin el sesgo de selección descrito. (v) Intervalos \emph{bootstrap} para las métricas de equidad y mitigación con umbrales por grupo. (vi) Validar el modelo con datos más recientes y de otros mercados.
+
+% PENDIENTE (equipo): escribir aquí la valoración personal en primera persona del plural. Ideas orientativas:
+%   - unas pocas variables bien construidas aportaron más que complicar el modelo; una red neuronal no garantiza mejorar a la LR en datos tabulares (comprobar con los resultados);
+%   - el GA eligió SEX cuando no se le restringió: la ética hay que incorporarla en el diseño, no al final;
+%   - simplificar herramientas respecto a la propuesta nos permitió entender y defender cada línea; dificultad de interpretar diferencias pequeñas entre modelos.
+\textbf{Valoración personal.} Abordar este proyecto nos ha permitido comprobar de primera mano la distancia que existe entre aplicar un algoritmo de forma aislada sobre un conjunto de datos limpio y resolver un problema real con rigor metodológico. Encapsular todo el preprocesado en \emph{pipelines} para evitar fugas de datos y validar cada mejora mediante intervalos de confianza y múltiples semillas nos ha enseñado a desconfiar de resultados aparentemente brillantes fruto del azar.
+
+A nivel técnico, nos ha sorprendido comprobar cómo la ingeniería de características aportó una ganancia superior a la de sustituir una regresión logística por una red neuronal. Asimismo, programar el algoritmo genético en NumPy nos ayudó a interiorizar el equilibrio entre exploración y explotación y el coste computacional real que supone optimizar hiperparámetros de modelos no lineales.
+\section*{Agradecimientos y uso de inteligencia artificial}
+Se ha utilizado Claude (Anthropic, modelos Claude Opus 5.5 y Claude Sonnet 5.5) \cite{claude} como asistente para generar borradores del código y de este documento, bajo la dirección del equipo. Todo el código y los resultados han sido revisados y ejecutados por el equipo, que asume su autoría y es capaz de explicarlos en la defensa. Claude también nos ayudó a configurar el repositorio git (inicialización y \texttt{.gitignore}), a escribir el \texttt{README} y a entender y mejorar el código, mediante guías de estudio y la explicación de cada función para preparar la defensa. Las sugerencias de la IA no se aceptaron sin más: las contrastamos ejecutando el código y comprobando los resultados (por ejemplo, verificando las características del conjunto de datos con la ficha de UCI), y la responsabilidad de todas las decisiones es del equipo.
+
+\begingroup\footnotesize
+\let\oldthebibliography\thebibliography
+\renewcommand{\thebibliography}[1]{\oldthebibliography{#1}\setlength{\itemsep}{0pt}\setlength{\parsep}{0pt}}
+\bibliographystyle{plain}
+\bibliography{referencias}
+\endgroup
+\label{fin:cuerpo}
+
+%=====================================================================
+\clearpage
+\appendix
+\label{ini:anexos}
+\begin{center}{\Large\bfseries Anexos}\end{center}
+
+\section{Detalles de implementación}\label{anx:impl}
+\begin{itemize}
+\item \textbf{Entorno.} Python 3.13 (versión con la que se ha probado), scikit-learn, NumPy, pandas y matplotlib, con versiones fijadas en \texttt{requirements.txt}. El conjunto se descarga con \texttt{ucimlrepo} y se guarda en \texttt{data/} la primera vez.
+\item \textbf{Flujo de \texttt{main.py}.} (1) EDA, PCA y $k$-means; (2) partición 80/20 y modelos de referencia (Dummy, LR y MLP con CV de 5 pliegues, umbral y test; LR sin protegidos); (3) GA v1; (4) GA v2; (5) GA de hiperparámetros frente a búsqueda aleatoria (3 semillas); (6) MLP final con los hiperparámetros del GA; (7) curvas de aprendizaje; (8) \emph{bootstrap} y repetición de la partición; (9) equidad; (10) curvas ROC y escritura de \texttt{results/resumen.json} y \texttt{results/metricas.tex}. La opción \texttt{--rapido} ejecuta una versión reducida para probar el código.
+\item \textbf{Umbral.} Se calcula con \texttt{precision\_recall\_curve} sobre las probabilidades \emph{out-of-fold} y se toma el que maximiza $F_1$.
+\item \textbf{Caché del GA.} Diccionario cuya clave es el cromosoma (tupla de bits) y cuyo valor es la aptitud; evita reentrenar élites e individuos repetidos. Los individuos nuevos de cada generación se evalúan en paralelo con \texttt{joblib}.
+\end{itemize}
+
+\section{Hiperparámetros}\label{anx:hp}
+\begin{table}[h]
+\centering\small
+\caption{Hiperparámetros de los modelos y de los algoritmos de búsqueda.}\label{tab:hp}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Componente} & \textbf{Configuración} \\
+\midrule
+Partición & 80/20 estratificada, semilla 42; CV estratificada de 5 pliegues (3 en los GA) \\
+\texttt{LogisticRegression} & L2, $C=1$, \texttt{class\_weight='balanced'}, \texttt{max\_iter=2000} \\
+\texttt{MLPClassifier} (Entrega 2) & capas $(32,16)$, ReLU, Adam, $\alpha=10^{-3}$, \texttt{learning\_rate\_init} $=10^{-3}$, \texttt{early\_stopping=True}, \texttt{max\_iter=300} \\
+\texttt{MLPClassifier} (GA) & capas (\HPneuronasUno, \HPneuronasDos), $\alpha=$ \HPalpha, \texttt{learning\_rate\_init} $=$ \HPlr, \texttt{early\_stopping=True}, \texttt{max\_iter=200} \\
+GA selección (v1 y v2) & $L=23$ o $24$ bits, $N=20$, torneo 2, cruce de un punto $p_c=0{,}7$, $p_m=1/L$, élite 2, $G=30$, paciencia 8, $\lambda=0{,}01$ \\
+GA hiperparámetros & $L=$ \HPbits{} bits, $N=10$, torneo 2, $p_c=0{,}7$, $p_m=1/L$, élite 2, $G=10$, paciencia 4; aptitud AUC CV-3 en submuestra estratificada de 8\,000; semillas 42, 43, 44 \\
+Búsqueda aleatoria & cromosomas distintos al azar en el mismo espacio; mismo número de evaluaciones que el GA de cada semilla \\
+\emph{Bootstrap} & 1\,000 remuestreos pareados del test; IC percentil del 95\,\% \\
+Repetición & 5 particiones 80/20 (semillas 0--4), LR y MLP $(32,16)$ \\
+$k$-means & $k\in\{2,\dots,6\}$ por silueta (muestra de 5\,000), \texttt{n\_init=10}; PCA a 2 componentes \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Decodificación del cromosoma de hiperparámetros}\label{anx:decod}
+El cromosoma concatena cuatro genes binarios. Un gen de $m$ bits $b_1b_2\dots b_m$ se convierte primero en un entero $v=\sum_{j=1}^{m} b_j\,2^{m-j}\in\{0,\dots,2^m-1\}$ (binario natural) y después la función de mapeo lo lleva linealmente al intervalo $[x_{\min},x_{\max}]$:
+\begin{equation}
+x = x_{\min} + \frac{v}{2^m-1}\,(x_{\max}-x_{\min}).
+\end{equation}
+Para las neuronas se redondea al entero más cercano, y para $\alpha$ y la tasa de aprendizaje se aplica $10^{x}$:
+\begin{center}\small
+\begin{tabular}{@{}lccl@{}}
+\toprule
+\textbf{Gen} & \textbf{Bits} & \textbf{Intervalo de $x$} & \textbf{Valor del hiperparámetro} \\
+\midrule
+Neuronas capa 1 & 5 & $[8, 128]$ & $\operatorname{round}(x)$ \\
+Neuronas capa 2 & 5 & $[0, 64]$ & $\operatorname{round}(x)$; si es 0, red de una sola capa \\
+$\log_{10}\alpha$ & 4 & $[-5, -1]$ & $\alpha = 10^{x}$ \\
+$\log_{10}$ tasa de aprendizaje & 4 & $[-4, -2]$ & \texttt{learning\_rate\_init} $= 10^{x}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Por ejemplo, el gen de la primera capa \texttt{10000} da $v=16$ y $x = 8 + 16\cdot 120/31 \approx 69{,}9$, es decir, 70 neuronas. Como en el GA de clase, el cruce y la mutación actúan sobre los bits sin conocer su significado, y solo la función de aptitud decodifica el cromosoma. Su inconveniente es que mutar un bit de mayor peso produce un salto grande; una codificación Gray lo suavizaría.
+
+\section{Cambios respecto a la propuesta}\label{anx:cambios}
+\begin{table}[h]
+\centering\small
+\caption{Cambios respecto a la propuesta (Entrega~1) y su motivo.}\label{tab:cambios}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.5cm} >{\raggedright\arraybackslash}p{3.5cm} X@{}}
+\toprule
+\textbf{Propuesta} & \textbf{Final} & \textbf{Motivo} \\
+\midrule
+TensorFlow/Keras para el MLP & \texttt{MLPClassifier} de scikit-learn & Una sola librería de ML, menos dependencias (TensorFlow ocupa unos 350\,MB) y repositorio más fácil de reproducir; para un MLP pequeño sobre datos tabulares basta con scikit-learn. \\
+DEAP + GA propio & Solo GA propio en NumPy & Reproduce paso a paso el GA de clase y permite explicar cada línea en la defensa. \\
+LR, MLP y Random Forest & LR frente a MLP & Acota el alcance y centra la comparación en lineal frente a red neuronal. \\
+SMOTE, SHAP, fairlearn, \emph{gradient boosting}, NSGA-II & Se descartan & Alcance y dependencias; el desbalanceo se trata con pesos, umbral y estratificación, y la equidad se mide con pandas. \\
+H1: MLP \emph{o RF} supera a la LR & H1: la MLP supera a la LR & Consecuencia de quitar Random Forest. \\
+H3 pendiente (Entrega~2) & H3 recuperada & GA de hiperparámetros y comparación con búsqueda aleatoria implementados. \\
+GA sobre 23 variables & GA v1 (23) y v2 (24, sin protegidos) & La v1 eligió \var{SEX} y no podía usar las variables derivadas. \\
+\emph{Dropout} en la MLP & L2 y \texttt{early\_stopping} & \texttt{MLPClassifier} no implementa \emph{dropout}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\end{document}
