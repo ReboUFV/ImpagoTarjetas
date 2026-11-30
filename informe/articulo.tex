@@ -394,8 +394,10 @@ El cromosoma concatena cuatro genes binarios. Un gen de $m$ bits $b_1b_2\dots b_
 \begin{equation}
 x = x_{\min} + \frac{v}{2^m-1}\,(x_{\max}-x_{\min}).
 \end{equation}
-Para las neuronas se redondea al entero más cercano, y para $\alpha$ y la tasa de aprendizaje se aplica $10^{x}$:
-\begin{center}\small
+Para las neuronas se redondea al entero más cercano, y para $\alpha$ y la tasa de aprendizaje se aplica $10^{x}$ (Tabla~\ref{tab:genes}).
+\begin{table}[h]
+\centering\small
+\caption{Genes del cromosoma de hiperparámetros: número de bits, intervalo de la función de mapeo y valor final.}\label{tab:genes}
 \begin{tabular}{@{}lccl@{}}
 \toprule
 \textbf{Gen} & \textbf{Bits} & \textbf{Intervalo de $x$} & \textbf{Valor del hiperparámetro} \\
@@ -406,7 +408,7 @@ $\log_{10}\alpha$ & 4 & $[-5, -1]$ & $\alpha = 10^{x}$ \\
 $\log_{10}$ tasa de aprendizaje & 4 & $[-4, -2]$ & \texttt{learning\_rate\_init} $= 10^{x}$ \\
 \bottomrule
 \end{tabular}
-\end{center}
+\end{table}
 Por ejemplo, el gen de la primera capa \texttt{10000} da $v=16$ y $x = 8 + 16\cdot 120/31 \approx 69{,}9$, es decir, 70 neuronas. Como en el GA de clase, el cruce y la mutación actúan sobre los bits sin conocer su significado, y solo la función de aptitud decodifica el cromosoma. Su inconveniente es que mutar un bit de mayor peso produce un salto grande; una codificación Gray lo suavizaría.
 
 \section{Cambios respecto a la propuesta}\label{anx:cambios}
